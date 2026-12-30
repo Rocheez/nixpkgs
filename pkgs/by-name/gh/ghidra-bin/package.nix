@@ -9,6 +9,7 @@
   makeDesktopItem,
   copyDesktopItems,
   icoutils,
+  xsettingsd,
 
   writeShellApplication,
   nix-update,
@@ -20,6 +21,18 @@
 let
   openjdk = openjdk25;
   pkg_path = "$out/lib/ghidra";
+
+  # Java only detects the UI scale from GDK_SCALE, which desktops do not set
+  # globally. Use the scale the desktop publishes through XSETTINGS instead.
+  detectUiScale = ''
+    if [[ -z "''${GDK_SCALE:-}" && -z "''${J2D_UISCALE:-}" ]]; then
+      while read -r name value; do
+        if [[ "$name" == Gdk/WindowScalingFactor ]]; then
+          export J2D_UISCALE="$value"
+        fi
+      done < <(${lib.getExe' xsettingsd "dump_xsettings"} 2>/dev/null)
+    fi
+  '';
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "ghidra";
@@ -57,6 +70,12 @@ stdenv.mkDerivation (finalAttrs: {
     })
   ];
 
+  postPatch = ''
+    # Do not force a UI scale of 1, which makes Ghidra tiny on HiDPI displays
+    substituteInPlace support/launch.properties \
+      --replace-fail 'VMARGS_LINUX=-Dsun.java2d.uiScale=1' '#VMARGS_LINUX=-Dsun.java2d.uiScale=1'
+  '';
+
   installPhase = ''
     runHook preInstall
 
@@ -80,7 +99,8 @@ stdenv.mkDerivation (finalAttrs: {
     ln -s "${pkg_path}/support/analyzeHeadless" "$out/bin/ghidra-analyzeHeadless"
 
     wrapProgram "${pkg_path}/support/launch.sh" \
-      --prefix PATH : ${lib.makeBinPath [ openjdk ]}
+      --prefix PATH : ${lib.makeBinPath [ openjdk ]} \
+      ${lib.optionalString stdenv.hostPlatform.isLinux "--run ${lib.escapeShellArg detectUiScale}"}
   '';
 
   passthru = {

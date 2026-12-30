@@ -4,7 +4,7 @@
   lib,
   callPackage,
   gradle_9,
-  makeBinaryWrapper,
+  makeWrapper,
   openjdk25,
   unzip,
   makeDesktopItem,
@@ -17,6 +17,7 @@
   python3Packages,
   writeShellApplication,
   nix-update,
+  xsettingsd,
 }:
 
 let
@@ -63,6 +64,10 @@ let
   ];
 
   postPatch = ''
+    # Do not force a UI scale of 1, which makes Ghidra tiny on HiDPI displays
+    substituteInPlace Ghidra/RuntimeScripts/support/launch.properties \
+      --replace-fail 'VMARGS_LINUX=-Dsun.java2d.uiScale=1' '#VMARGS_LINUX=-Dsun.java2d.uiScale=1'
+
     # Set name of release (eg. PUBLIC, DEV, etc.)
     sed -i -e 's/application\.release\.name=.*/application.release.name=${releaseName}/' Ghidra/application.properties
 
@@ -79,6 +84,18 @@ let
       }
     }
     HERE
+  '';
+
+  # Java only detects the UI scale from GDK_SCALE, which desktops do not set
+  # globally. Use the scale the desktop publishes through XSETTINGS instead.
+  detectUiScale = ''
+    if [[ -z "''${GDK_SCALE:-}" && -z "''${J2D_UISCALE:-}" ]]; then
+      while read -r name value; do
+        if [[ "$name" == Gdk/WindowScalingFactor ]]; then
+          export J2D_UISCALE="$value"
+        fi
+      done < <(${lib.getExe' xsettingsd "dump_xsettings"} 2>/dev/null)
+    fi
   '';
 
 in
@@ -113,7 +130,7 @@ stdenv.mkDerivation (finalAttrs: {
   nativeBuildInputs = [
     gradle
     unzip
-    makeBinaryWrapper
+    makeWrapper
     copyDesktopItems
     protobuf
     python3
@@ -198,7 +215,8 @@ stdenv.mkDerivation (finalAttrs: {
     done
     wrapProgram "${pkg_path}/support/launch.sh" \
       --set-default NIX_GHIDRAHOME "${pkg_path}/Ghidra" \
-      --prefix PATH : ${lib.makeBinPath [ openjdk ]}
+      --prefix PATH : ${lib.makeBinPath [ openjdk ]} \
+      ${lib.optionalString stdenv.hostPlatform.isLinux "--run ${lib.escapeShellArg detectUiScale}"}
   '';
 
   passthru = {
